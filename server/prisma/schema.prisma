@@ -1,0 +1,198 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+enum OrderStatus {
+  PLACED
+  CONFIRMED
+  PACKED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum TransactionStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum PayoutStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+model User {
+  id                String    @id @default(cuid())
+  name              String
+  email             String    @unique
+  password          String
+  role              Role      @default(BUYER)
+  isActive          Boolean   @default(true)
+  stripeCustomerId  String?
+  stripeAccountId   String?
+  stripeOnboarded   Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  products          Product[]
+  buyerOrders       Order[]          @relation("BuyerOrders")
+  orderItems        OrderItem[]      @relation("SellerOrderItems")
+  timelineChanges   OrderTimeline[]
+  payouts           Payout[]
+  notifications     Notification[]
+}
+
+model Product {
+  id          String    @id @default(cuid())
+  sellerId    String
+  seller      User      @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  title       String
+  description String
+  price       Decimal   @db.Decimal(10, 2)
+  stock       Int       @default(0)
+  images      String[]
+  category    String
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+
+  orderItems  OrderItem[]
+
+  @@index([sellerId])
+  @@index([category])
+  @@index([isActive])
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  buyerId         String
+  buyer           User        @relation("BuyerOrders", fields: [buyerId], references: [id], onDelete: Cascade)
+  status          OrderStatus @default(PLACED)
+  totalAmount     Decimal     @db.Decimal(10, 2)
+  shippingAddress Json
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  orderItems      OrderItem[]
+  timeline        OrderTimeline[]
+  transaction     Transaction?
+  refunds         Refund[]
+
+  @@index([buyerId])
+  @@index([status])
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+  sellerId    String
+  seller      User     @relation("SellerOrderItems", fields: [sellerId], references: [id])
+  quantity    Int
+  unitPrice   Decimal  @db.Decimal(10, 2)
+  subtotal    Decimal  @db.Decimal(10, 2)
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([sellerId])
+}
+
+model OrderTimeline {
+  id          String      @id @default(cuid())
+  orderId     String
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status      OrderStatus
+  note        String?
+  changedById String?
+  changedBy   User?       @relation(fields: [changedById], references: [id])
+  createdAt   DateTime    @default(now())
+
+  @@index([orderId])
+  @@index([changedById])
+}
+
+model Transaction {
+  id                     String            @id @default(cuid())
+  orderId                String            @unique
+  order                  Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  stripePaymentIntentId  String            @unique
+  amount                 Decimal           @db.Decimal(10, 2)
+  platformCommission     Decimal           @db.Decimal(10, 2)
+  sellerAmount           Decimal           @db.Decimal(10, 2)
+  status                 TransactionStatus @default(PENDING)
+  createdAt              DateTime          @default(now())
+
+  refunds                Refund[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Payout {
+  id             String       @id @default(cuid())
+  sellerId       String
+  seller         User         @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  amount         Decimal      @db.Decimal(10, 2)
+  stripePayoutId String?
+  status         PayoutStatus @default(PENDING)
+  scheduledAt    DateTime
+  paidAt         DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([sellerId])
+  @@index([status])
+}
+
+model Refund {
+  id              String       @id @default(cuid())
+  transactionId   String
+  transaction     Transaction  @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  orderId         String
+  order           Order        @relation(fields: [orderId], references: [id])
+  amount          Decimal      @db.Decimal(10, 2)
+  reason          String
+  stripeRefundId  String?
+  status          RefundStatus @default(PENDING)
+  createdAt       DateTime     @default(now())
+
+  @@index([transactionId])
+  @@index([orderId])
+  @@index([status])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  message   String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+}
