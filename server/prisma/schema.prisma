@@ -140,6 +140,7 @@ model Transaction {
   orderId                String            @unique
   order                  Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
   gatewayOrderId         String            @unique
+  gatewayPaymentId       String?           @unique
   amount                 Decimal           @db.Decimal(10, 2)
   platformCommission     Decimal           @db.Decimal(10, 2)
   sellerAmount           Decimal           @db.Decimal(10, 2)
@@ -147,6 +148,8 @@ model Transaction {
   createdAt              DateTime          @default(now())
 
   refunds                Refund[]
+  payoutId               String?
+  payout                 Payout?           @relation(fields: [payoutId], references: [id])
 
   @@index([status])
   @@index([createdAt])
@@ -162,6 +165,7 @@ model Payout {
   scheduledAt    DateTime
   paidAt         DateTime?
   createdAt      DateTime     @default(now())
+  transactions   Transaction[]
 
   @@index([sellerId])
   @@index([status])

@@ -92,7 +92,7 @@ const sendStatusUpdate = async ({ to, order, newStatus }) => {
   });
 };
 
-const sendPayoutConfirmation = async ({ to, amount, stripePayoutId }) => {
+const sendPayoutConfirmation = async ({ to, amount, gatewayPayoutId }) => {
   await resend.emails.send({
     from: FROM,
     to,
@@ -102,7 +102,7 @@ const sendPayoutConfirmation = async ({ to, amount, stripePayoutId }) => {
         <h1 style="color:#6366f1">Antigravity</h1>
         <h2>Payout Processed 💰</h2>
         <p>Amount: <strong>₹${Number(amount).toFixed(2)}</strong></p>
-        <p>Payout ID: ${stripePayoutId}</p>
+        <p>Payout ID: ${gatewayPayoutId}</p>
         <p>Funds will appear in your bank account within 2-5 business days.</p>
       </div>
     `,

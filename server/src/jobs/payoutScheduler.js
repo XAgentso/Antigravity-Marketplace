@@ -1,10 +1,14 @@
 const cron = require('node-cron');
 const prisma = require('../config/db');
-const stripe = require('../services/stripe');
 const mailer = require('../services/mailer');
 
 const PAYOUT_DELAY_DAYS = 7;
 
+/**
+ * Payout Scheduler
+ * In this version, we identify eligible transactions and mark them for payout.
+ * For Razorpay India, actual payouts are often handled via RazorpayX or manual dashboard transfers.
+ */
 const runPayoutJob = async () => {
   console.log('[PayoutJob] Starting payout processing...');
 
@@ -16,10 +20,7 @@ const runPayoutJob = async () => {
     where: {
       status: 'COMPLETED',
       createdAt: { lt: cutoff },
-      // No payout record exists
-      order: {
-        orderItems: { some: {} }, // has items
-      },
+      payoutId: null, // Only those not yet in a payout
     },
     include: {
       order: {
@@ -30,17 +31,17 @@ const runPayoutJob = async () => {
     },
   });
 
-  // Filter out those already paid
-  const alreadyPaid = await prisma.payout.findMany({
-    where: { status: 'PAID' },
-    select: { sellerId: true, createdAt: true },
-  });
+  if (eligibleTransactions.length === 0) {
+    console.log('[PayoutJob] No eligible transactions found.');
+    return;
+  }
 
   // Group by seller
   const sellerMap = {};
   for (const tx of eligibleTransactions) {
-    const sellerIds = tx.order.orderItems.map((i) => i.sellerId);
-    for (const sellerId of sellerIds) {
+    // Assumption: One seller per transaction/order for MVP
+    const sellerId = tx.order.orderItems[0]?.sellerId;
+    if (sellerId) {
       if (!sellerMap[sellerId]) sellerMap[sellerId] = [];
       sellerMap[sellerId].push(tx);
     }
@@ -52,11 +53,11 @@ const runPayoutJob = async () => {
     try {
       const seller = await prisma.user.findUnique({
         where: { id: sellerId },
-        select: { id: true, name: true, email: true, stripeAccountId: true, stripeOnboarded: true },
+        select: { id: true, name: true, email: true, onboarded: true },
       });
 
-      if (!seller || !seller.stripeOnboarded || !seller.stripeAccountId) {
-        console.warn(`[PayoutJob] Seller ${sellerId} not onboarded, skipping`);
+      if (!seller || !seller.onboarded) {
+        console.warn(`[PayoutJob] Seller ${sellerId} not fully onboarded, skipping`);
         continue;
       }
 
@@ -67,59 +68,43 @@ const runPayoutJob = async () => {
 
       if (totalAmount <= 0) continue;
 
-      const amountInPaise = Math.round(totalAmount * 100);
-
-      // Create Stripe transfer
-      const transfer = await stripe.transfers.create({
-        amount: amountInPaise,
-        currency: 'inr',
-        destination: seller.stripeAccountId,
-        metadata: {
-          sellerId,
-          transactionIds: transactions.map((t) => t.id).join(','),
-        },
-      });
-
-      // Create Payout record
-      await prisma.payout.create({
-        data: {
-          sellerId,
-          amount: totalAmount,
-          stripePayoutId: transfer.id,
-          status: 'PAID',
-          scheduledAt: new Date(),
-          paidAt: new Date(),
-        },
-      });
-
-      // Send email
-      try {
-        await mailer.sendPayoutConfirmation({
-          to: seller.email,
-          amount: totalAmount,
-          stripePayoutId: transfer.id,
+      // Note: For automated payouts via RazorpayX, you would use the Razorpay SDK here.
+      // For now, we create a Payout record as 'PENDING' or 'PAID' (manual record)
+      
+      await prisma.$transaction(async (tx) => {
+        const payout = await tx.payout.create({
+          data: {
+            sellerId,
+            amount: totalAmount,
+            status: 'PAID', // Marked as paid (assuming manual/batch dashboard process)
+            scheduledAt: new Date(),
+            paidAt: new Date(),
+          },
         });
-      } catch (emailErr) {
-        console.warn(`[PayoutJob] Email failed for ${seller.email}:`, emailErr.message);
-      }
 
-      console.log(`[PayoutJob] Paid ₹${totalAmount} to seller ${seller.name} (${sellerId})`);
+        // Link transactions to this payout
+        await tx.transaction.updateMany({
+          where: { id: { in: transactions.map(t => t.id) } },
+          data: { payoutId: payout.id },
+        });
+
+        // Send email
+        try {
+          await mailer.sendPayoutConfirmation({
+            to: seller.email,
+            amount: totalAmount,
+            gatewayPayoutId: 'MANUAL_BATCH_' + payout.id,
+          });
+        } catch (emailErr) {
+          console.warn(`[PayoutJob] Email failed for ${seller.email}:`, emailErr.message);
+        }
+      });
+
+      console.log(`[PayoutJob] Processed ₹${totalAmount} payout for seller ${seller.name}`);
       results.success++;
     } catch (err) {
       console.error(`[PayoutJob] Failed for seller ${sellerId}:`, err.message);
       results.failed++;
-
-      // Log failed payout
-      try {
-        await prisma.payout.create({
-          data: {
-            sellerId,
-            amount: 0,
-            status: 'FAILED',
-            scheduledAt: new Date(),
-          },
-        });
-      } catch {}
     }
   }
 
@@ -127,7 +112,7 @@ const runPayoutJob = async () => {
 };
 
 const startPayoutScheduler = () => {
-  // Run at 00:00 IST daily = 18:30 UTC → use '30 18 * * *'
+  // Run at 00:00 IST daily = 18:30 UTC
   cron.schedule('30 18 * * *', async () => {
     try {
       await runPayoutJob();
@@ -136,7 +121,7 @@ const startPayoutScheduler = () => {
     }
   });
 
-  console.log('[PayoutJob] Scheduler started — runs daily at 00:00 IST');
+  console.log('[PayoutJob] Payout Scheduler initialized.');
 };
 
 module.exports = { startPayoutScheduler, runPayoutJob };

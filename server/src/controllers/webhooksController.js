@@ -101,10 +101,13 @@ async function handlePaymentSucceeded(gatewayOrderId, payment) {
       },
     });
 
-    // Update Transaction status
+    // Update Transaction status and save Payment ID
     await tx.transaction.update({
       where: { gatewayOrderId },
-      data: { status: 'COMPLETED' },
+      data: { 
+        status: 'COMPLETED',
+        gatewayPaymentId: payment.id // Razorpay Payment ID
+      },
     });
   });
 

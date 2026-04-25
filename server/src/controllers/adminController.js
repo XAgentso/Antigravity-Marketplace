@@ -1,11 +1,11 @@
 const prisma = require('../config/db');
-const stripe = require('../services/stripe');
+const razorpay = require('../services/razorpay');
 const mailer = require('../services/mailer');
 
 // GET /api/admin/stats
 const getStats = async (req, res, next) => {
   try {
-    const [gmv, commission, totalOrders, totalUsers, totalSellers, refundStats] =
+    const [gmv, commission, totalOrders, totalUsers, totalSellers, transactionStats] =
       await Promise.all([
         prisma.transaction.aggregate({
           where: { status: 'COMPLETED' },
@@ -24,8 +24,8 @@ const getStats = async (req, res, next) => {
         }),
       ]);
 
-    const completedCount = refundStats.find((r) => r.status === 'COMPLETED')?._count || 0;
-    const refundedCount = refundStats.find((r) => r.status === 'REFUNDED')?._count || 0;
+    const completedCount = transactionStats.find((r) => r.status === 'COMPLETED')?._count || 0;
+    const refundedCount = transactionStats.find((r) => r.status === 'REFUNDED')?._count || 0;
     const refundRate = completedCount > 0 ? ((refundedCount / completedCount) * 100).toFixed(2) : 0;
 
     // Daily GMV - last 30 days
@@ -101,7 +101,7 @@ const getVendors = async (req, res, next) => {
           { email: { contains: search, mode: 'insensitive' } },
         ],
       }),
-      ...(onboarded !== undefined && { stripeOnboarded: onboarded === 'true' }),
+      ...(onboarded !== undefined && { onboarded: onboarded === 'true' }),
     };
 
     const [sellers, total] = await Promise.all([
@@ -111,7 +111,7 @@ const getVendors = async (req, res, next) => {
         take: limit,
         orderBy: { createdAt: 'desc' },
         select: {
-          id: true, name: true, email: true, stripeOnboarded: true,
+          id: true, name: true, email: true, onboarded: true,
           isActive: true, createdAt: true,
           _count: { select: { products: true } },
         },
@@ -231,15 +231,20 @@ const approveRefund = async (req, res, next) => {
 
     if (!refund) return res.status(404).json({ message: 'Pending refund not found' });
 
-    const stripeRefund = await stripe.refunds.create({
-      payment_intent: refund.transaction.stripePaymentIntentId,
+    if (!refund.transaction.gatewayPaymentId) {
+      return res.status(400).json({ message: 'No gateway payment ID found to refund' });
+    }
+
+    // Razorpay Refund
+    const razorpayRefund = await razorpay.payments.refund(refund.transaction.gatewayPaymentId, {
       amount: Math.round(Number(refund.amount) * 100),
+      notes: { refundId: refund.id }
     });
 
     await prisma.$transaction([
       prisma.refund.update({
         where: { id: refund.id },
-        data: { status: 'COMPLETED', stripeRefundId: stripeRefund.id },
+        data: { status: 'COMPLETED', gatewayRefundId: razorpayRefund.id },
       }),
       prisma.transaction.update({
         where: { id: refund.transactionId },
@@ -255,8 +260,9 @@ const approveRefund = async (req, res, next) => {
       });
     } catch {}
 
-    res.json({ message: 'Refund approved and processed' });
+    res.json({ message: 'Refund approved and processed via Razorpay' });
   } catch (err) {
+    console.error('[Admin] Refund failed:', err);
     next(err);
   }
 };

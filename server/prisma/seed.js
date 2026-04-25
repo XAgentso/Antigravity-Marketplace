@@ -32,7 +32,7 @@ async function main() {
       email: 'seller@antigravity.market',
       password: sellerPassword,
       role: 'SELLER',
-      stripeOnboarded: false,
+      onboarded: true,
     },
   });
   console.log('Created seller:', seller.email);
