@@ -1,57 +1,22 @@
 const { z } = require('zod');
 const prisma = require('../config/db');
-const stripe = require('../services/stripe');
+const razorpay = require('../services/razorpay');
 const validate = require('../middleware/validate');
-const { CLIENT_URL } = require('../config/env');
 
 const PLATFORM_COMMISSION_RATE = 0.10;
 
-// GET /api/stripe/onboard-link
-const getOnboardLink = async (req, res, next) => {
-  try {
-    const { stripeAccountId } = req.user;
-    if (!stripeAccountId) {
-      return res.status(400).json({ message: 'No Stripe account found' });
-    }
-
-    const accountLink = await stripe.accountLinks.create({
-      account: stripeAccountId,
-      type: 'account_onboarding',
-      refresh_url: `${CLIENT_URL}/seller/dashboard?onboard=refresh`,
-      return_url: `${CLIENT_URL}/seller/dashboard?onboard=complete`,
-    });
-
-    res.json({ url: accountLink.url });
-  } catch (err) {
-    next(err);
-  }
-};
-
-// GET /api/stripe/onboard-status
+// GET /api/payments/onboard-status (Mocked for Razorpay MVP)
 const getOnboardStatus = async (req, res, next) => {
   try {
-    const { stripeAccountId } = req.user;
-    if (!stripeAccountId) {
-      return res.json({ onboarded: false });
-    }
-
-    const account = await stripe.accounts.retrieve(stripeAccountId);
-    const onboarded = account.charges_enabled && account.details_submitted;
-
-    if (onboarded && !req.user.stripeOnboarded) {
-      await prisma.user.update({
-        where: { id: req.user.id },
-        data: { stripeOnboarded: true },
-      });
-    }
-
-    res.json({ onboarded });
+    // For Razorpay, we'll assume sellers are onboarded for now or check a manual flag
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    res.json({ onboarded: user.onboarded || true });
   } catch (err) {
     next(err);
   }
 };
 
-const createIntentSchema = z.object({
+const createOrderSchema = z.object({
   body: z.object({
     items: z.array(
       z.object({
@@ -70,9 +35,9 @@ const createIntentSchema = z.object({
   }),
 });
 
-// POST /api/payments/create-intent
-const createPaymentIntent = [
-  validate(createIntentSchema),
+// POST /api/payments/create-order (Razorpay equivalent)
+const createPaymentOrder = [
+  validate(createOrderSchema),
   async (req, res, next) => {
     try {
       const { items, shippingAddress } = req.body;
@@ -99,11 +64,7 @@ const createPaymentIntent = [
         }
       }
 
-      // MVP: single seller assumption
       const seller = products[0].seller;
-      if (!seller.stripeOnboarded || !seller.stripeAccountId) {
-        return res.status(400).json({ message: 'Seller payment setup is incomplete' });
-      }
 
       // Calculate amounts
       let totalAmount = 0;
@@ -114,32 +75,32 @@ const createPaymentIntent = [
         return { ...item, sellerId: seller.id, unitPrice: Number(product.price), subtotal };
       });
 
-      const platformCommission = Math.round(totalAmount * PLATFORM_COMMISSION_RATE * 100);
-      const sellerAmount = Math.round(totalAmount * 100) - platformCommission;
+      const commissionAmount = Number((totalAmount * PLATFORM_COMMISSION_RATE).toFixed(2));
+      const sellerAmount = Number((totalAmount - commissionAmount).toFixed(2));
 
-      // Create Stripe PaymentIntent
-      const paymentIntent = await stripe.paymentIntents.create({
-        amount: Math.round(totalAmount * 100),
-        currency: 'inr',
-        application_fee_amount: platformCommission,
-        transfer_data: { destination: seller.stripeAccountId },
-        metadata: {
+      // Create Razorpay Order
+      const options = {
+        amount: Math.round(totalAmount * 100), // in paise
+        currency: 'INR',
+        receipt: `receipt_${Date.now()}`,
+        notes: {
           buyerId,
           sellerId: seller.id,
-          items: JSON.stringify(enrichedItems),
           shippingAddress: JSON.stringify(shippingAddress),
+          items: JSON.stringify(enrichedItems),
         },
-      });
+      };
+
+      const razorpayOrder = await razorpay.orders.create(options);
 
       // Save pending transaction
       const transaction = await prisma.transaction.create({
         data: {
-          stripePaymentIntentId: paymentIntent.id,
+          gatewayOrderId: razorpayOrder.id,
           amount: totalAmount,
-          platformCommission: (platformCommission / 100),
-          sellerAmount: (sellerAmount / 100),
+          platformCommission: commissionAmount,
+          sellerAmount: sellerAmount,
           status: 'PENDING',
-          // orderId will be set after webhook fires
           order: {
             create: {
               buyerId,
@@ -153,14 +114,18 @@ const createPaymentIntent = [
       });
 
       res.json({
-        clientSecret: paymentIntent.client_secret,
+        gatewayOrderId: razorpayOrder.id,
+        amount: razorpayOrder.amount,
+        currency: razorpayOrder.currency,
         transactionId: transaction.id,
         orderId: transaction.order.id,
+        key: process.env.RAZORPAY_KEY_ID, // Frontend needs this to open the modal
       });
     } catch (err) {
+      console.error('[Razorpay] Order creation failed:', err);
       next(err);
     }
   },
 ];
 
-module.exports = { getOnboardLink, getOnboardStatus, createPaymentIntent };
+module.exports = { getOnboardStatus, createPaymentOrder };

@@ -1,41 +1,27 @@
 const express = require('express');
 const router = express.Router();
-const { getOnboardLink, getOnboardStatus, createPaymentIntent } = require('../controllers/paymentsController');
+const { getOnboardStatus, createPaymentOrder } = require('../controllers/paymentsController');
 const { verifyToken, requireRole } = require('../middleware/auth');
 
 /**
  * @swagger
- * /api/stripe/onboard-link:
+ * /api/payments/onboard-status:
  *   get:
- *     summary: Get Stripe Connect onboarding link (SELLER only)
+ *     summary: Check seller onboarding status (SELLER only)
  *     tags: [Payments]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Returns Stripe onboarding URL
+ *         description: Returns onboarding status
  */
-router.get('/stripe/onboard-link', verifyToken, requireRole('SELLER'), getOnboardLink);
+router.get('/onboard-status', verifyToken, requireRole('SELLER'), getOnboardStatus);
 
 /**
  * @swagger
- * /api/stripe/onboard-status:
- *   get:
- *     summary: Check Stripe Connect onboarding status (SELLER only)
- *     tags: [Payments]
- *     security:
- *       - bearerAuth: []
- *     responses:
- *       200:
- *         description: Returns onboarding status { onboarded:boolean }
- */
-router.get('/stripe/onboard-status', verifyToken, requireRole('SELLER'), getOnboardStatus);
-
-/**
- * @swagger
- * /api/payments/create-intent:
+ * /api/payments/create-order:
  *   post:
- *     summary: Create Stripe PaymentIntent for checkout (BUYER only)
+ *     summary: Create Gateway Order for checkout (BUYER only)
  *     tags: [Payments]
  *     security:
  *       - bearerAuth: []
@@ -64,8 +50,8 @@ router.get('/stripe/onboard-status', verifyToken, requireRole('SELLER'), getOnbo
  *                   postalCode: { type: string }
  *     responses:
  *       200:
- *         description: Returns clientSecret and transactionId
+ *         description: Returns gatewayOrderId and transactionId
  */
-router.post('/payments/create-intent', verifyToken, requireRole('BUYER'), createPaymentIntent);
+router.post('/create-order', verifyToken, requireRole('BUYER'), createPaymentOrder);
 
 module.exports = router;

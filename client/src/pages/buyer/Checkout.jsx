@@ -8,8 +8,7 @@ import { TrashIcon, ShoppingBagIcon } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 import api from '../../lib/axios';
 import { selectCartItems, selectCartTotal, updateQty, removeItem } from '../../store/cartSlice';
-import StripeProvider from '../../components/payment/StripeProvider';
-import CheckoutForm from '../../components/payment/CheckoutForm';
+import RazorpayCheckout from '../../components/payment/RazorpayCheckout';
 import Loader from '../../components/ui/Loader';
 
 const shippingSchema = z.object({
@@ -24,8 +23,8 @@ const Checkout = () => {
   const items = useSelector(selectCartItems);
   const total = useSelector(selectCartTotal);
   const dispatch = useDispatch();
-  const [clientSecret, setClientSecret] = useState(null);
-  const [orderId, setOrderId] = useState(null);
+  const [orderData, setOrderData] = useState(null);
+  const [shippingAddress, setShippingAddress] = useState(null);
   const [step, setStep] = useState('cart'); // 'cart' | 'shipping' | 'payment'
 
   const platformFee = total * 0.10;
@@ -35,15 +34,15 @@ const Checkout = () => {
     resolver: zodResolver(shippingSchema),
   });
 
-  const { mutate: createIntent, isPending } = useMutation({
+  const { mutate: createOrder, isPending } = useMutation({
     mutationFn: (shipping) =>
-      api.post('/payments/create-intent', {
+      api.post('/payments/create-order', {
         items: items.map((i) => ({ productId: i.productId, quantity: i.quantity })),
         shippingAddress: { ...shipping, country: 'IN' },
       }).then((r) => r.data),
-    onSuccess: ({ clientSecret, orderId }) => {
-      setClientSecret(clientSecret);
-      setOrderId(orderId);
+    onSuccess: (data, variables) => {
+      setOrderData(data);
+      setShippingAddress(variables);
       setStep('payment');
     },
     onError: (err) => {
@@ -119,7 +118,7 @@ const Checkout = () => {
             {step === 'shipping' && (
               <div className="card">
                 <h2 className="text-lg font-semibold mb-4">Shipping Address</h2>
-                <form id="shipping-form" onSubmit={handleSubmit(createIntent)} className="space-y-4">
+                <form id="shipping-form" onSubmit={handleSubmit(createOrder)} className="space-y-4">
                   <div>
                     <label className="label">Full Name</label>
                     <input {...register('name')} className="input" placeholder="John Doe" />
@@ -159,12 +158,10 @@ const Checkout = () => {
               </div>
             )}
 
-            {step === 'payment' && clientSecret && (
+            {step === 'payment' && orderData && (
               <div className="card">
                 <h2 className="text-lg font-semibold mb-4">Payment Details</h2>
-                <StripeProvider clientSecret={clientSecret}>
-                  <CheckoutForm orderId={orderId} />
-                </StripeProvider>
+                <RazorpayCheckout orderData={orderData} shippingAddress={shippingAddress} />
               </div>
             )}
           </div>
@@ -195,8 +192,8 @@ const Checkout = () => {
                   </div>
                 </div>
               </div>
-              <div className="mt-4 p-3 bg-green-500/10 rounded-xl border border-green-500/20 text-xs text-green-400">
-                🔒 Secured by Stripe
+              <div className="mt-4 p-3 bg-blue-500/10 rounded-xl border border-blue-500/20 text-xs text-blue-400">
+                🇮🇳 Secured by Razorpay
               </div>
             </div>
           </div>

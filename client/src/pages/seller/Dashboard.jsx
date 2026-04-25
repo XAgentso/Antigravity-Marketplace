@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { format, subDays } from 'date-fns';
+import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -36,7 +36,7 @@ const CustomTooltip = ({ active, payload, label }) => {
 };
 
 const Dashboard = () => {
-  const { user, updateUser } = useAuth();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const { on, off } = useSocket();
 
@@ -44,23 +44,6 @@ const Dashboard = () => {
     queryKey: ['seller-analytics'],
     queryFn: () => api.get('/orders/seller/analytics').then((r) => r.data),
     staleTime: 60_000,
-  });
-
-  const { data: onboardStatus } = useQuery({
-    queryKey: ['onboard-status'],
-    queryFn: () => api.get('/stripe/onboard-status').then((r) => r.data),
-    enabled: !user?.stripeOnboarded,
-    onSuccess: (data) => {
-      if (data.onboarded && !user?.stripeOnboarded) {
-        updateUser && updateUser({ stripeOnboarded: true });
-      }
-    },
-  });
-
-  const { data: onboardLink } = useQuery({
-    queryKey: ['onboard-link'],
-    queryFn: () => api.get('/stripe/onboard-link').then((r) => r.data),
-    enabled: !user?.stripeOnboarded,
   });
 
   // Real-time new orders
@@ -84,27 +67,7 @@ const Dashboard = () => {
   return (
     <div className="min-h-screen bg-slate-950 pt-20 pb-12">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Stripe onboarding banner */}
-        {!user?.stripeOnboarded && (
-          <div className="mb-6 p-4 rounded-2xl bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-500/30 flex items-center justify-between gap-4">
-            <div>
-              <p className="font-semibold text-amber-300">⚡ Complete your payment setup</p>
-              <p className="text-sm text-amber-300/70 mt-0.5">
-                Set up Stripe to receive payouts from your sales
-              </p>
-            </div>
-            <a
-              href={onboardLink?.url || '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex-shrink-0 btn-primary bg-amber-500 hover:bg-amber-400"
-              id="complete-stripe-setup-btn"
-            >
-              Complete Setup <ArrowTopRightOnSquareIcon className="w-4 h-4" />
-            </a>
-          </div>
-        )}
-
+        
         <div className="flex items-center gap-3 mb-8">
           <div className="w-10 h-10 rounded-xl bg-brand-600/20 flex items-center justify-center">
             <BoltIcon className="w-5 h-5 text-brand-400" />

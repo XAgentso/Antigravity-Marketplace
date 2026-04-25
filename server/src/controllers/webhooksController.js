@@ -1,75 +1,81 @@
+const crypto = require('crypto');
 const prisma = require('../config/db');
-const stripe = require('../services/stripe');
-const { STRIPE_WEBHOOK_SECRET } = require('../config/env');
+const { RAZORPAY_WEBHOOK_SECRET } = require('../config/env');
 const { getIO } = require('../services/socket');
 const mailer = require('../services/mailer');
 
-const handleStripeWebhook = async (req, res, next) => {
-  const sig = req.headers['stripe-signature'];
+const handleRazorpayWebhook = async (req, res, next) => {
+  const signature = req.headers['x-razorpay-signature'];
 
-  let event;
-  try {
-    event = stripe.webhooks.constructEvent(req.body, sig, STRIPE_WEBHOOK_SECRET);
-  } catch (err) {
-    console.error('[Webhook] Signature verification failed:', err.message);
-    return res.status(400).json({ message: `Webhook Error: ${err.message}` });
+  // Signature verification
+  const body = JSON.stringify(req.body);
+  const expectedSignature = crypto
+    .createHmac('sha256', RAZORPAY_WEBHOOK_SECRET)
+    .update(body)
+    .digest('hex');
+
+  if (signature !== expectedSignature) {
+    console.error('[Webhook] Razorpay signature verification failed');
+    return res.status(400).json({ message: 'Invalid signature' });
   }
 
+  const { event, payload } = req.body;
+
   try {
-    switch (event.type) {
-      case 'payment_intent.succeeded': {
-        await handlePaymentSucceeded(event.data.object);
+    switch (event) {
+      case 'order.paid':
+      case 'payment.captured': {
+        const payment = payload.payment.entity;
+        const orderId = payment.order_id;
+        await handlePaymentSucceeded(orderId, payment);
         break;
       }
-      case 'payment_intent.payment_failed': {
-        await handlePaymentFailed(event.data.object);
+      case 'payment.failed': {
+        const payment = payload.payment.entity;
+        const orderId = payment.order_id;
+        await handlePaymentFailed(orderId, payment);
         break;
       }
       default:
-        console.log(`[Webhook] Unhandled event: ${event.type}`);
+        console.log(`[Webhook] Unhandled Razorpay event: ${event}`);
     }
 
-    res.json({ received: true });
+    res.json({ status: 'ok' });
   } catch (err) {
     console.error('[Webhook] Handler error:', err);
     next(err);
   }
 };
 
-async function handlePaymentSucceeded(paymentIntent) {
-  const { id: stripePaymentIntentId, metadata } = paymentIntent;
-
+async function handlePaymentSucceeded(gatewayOrderId, payment) {
   // Idempotency check
   const existingTx = await prisma.transaction.findUnique({
-    where: { stripePaymentIntentId },
+    where: { gatewayOrderId },
+    include: { order: { include: { buyer: true } } },
   });
 
   if (!existingTx) {
-    console.error('[Webhook] Transaction not found for PI:', stripePaymentIntentId);
+    console.error('[Webhook] Transaction not found for Gateway Order:', gatewayOrderId);
     return;
   }
 
   if (existingTx.status === 'COMPLETED') {
-    console.log('[Webhook] Already processed, skipping:', stripePaymentIntentId);
+    console.log('[Webhook] Already processed, skipping:', gatewayOrderId);
     return;
   }
 
-  const items = JSON.parse(metadata.items);
-  const buyerId = metadata.buyerId;
-  const sellerId = metadata.sellerId;
-
-  // Get the pre-created order (from create-intent step)
-  const order = await prisma.order.findUnique({
-    where: { id: existingTx.orderId },
-    include: { buyer: true },
-  });
+  // Razorpay Order notes contain our metadata
+  const razorpay = require('../services/razorpay');
+  const orderDetails = await razorpay.orders.fetch(gatewayOrderId);
+  const items = JSON.parse(orderDetails.notes.items);
+  const sellerId = orderDetails.notes.sellerId;
 
   // Run everything in a transaction
   await prisma.$transaction(async (tx) => {
     // Create OrderItems
     await tx.orderItem.createMany({
       data: items.map((item) => ({
-        orderId: order.id,
+        orderId: existingTx.orderId,
         productId: item.productId,
         sellerId: item.sellerId,
         quantity: item.quantity,
@@ -89,44 +95,38 @@ async function handlePaymentSucceeded(paymentIntent) {
     // Create OrderTimeline entry
     await tx.orderTimeline.create({
       data: {
-        orderId: order.id,
+        orderId: existingTx.orderId,
         status: 'PLACED',
-        note: 'Payment confirmed via Stripe',
+        note: 'Payment confirmed via Razorpay',
       },
     });
 
     // Update Transaction status
     await tx.transaction.update({
-      where: { stripePaymentIntentId },
+      where: { gatewayOrderId },
       data: { status: 'COMPLETED' },
-    });
-
-    // Update order status to CONFIRMED
-    await tx.order.update({
-      where: { id: order.id },
-      data: { status: 'PLACED' },
     });
   });
 
-  // Fetch full order for email
+  // Fetch full order for notifications
   const fullOrder = await prisma.order.findUnique({
-    where: { id: order.id },
+    where: { id: existingTx.orderId },
     include: {
       orderItems: { include: { product: true } },
       buyer: true,
     },
   });
 
-  // Emit Socket.io to seller
+  // Emit Socket.io
   try {
     const io = getIO();
     io.to(`user:${sellerId}`).emit('order:new', {
-      orderId: order.id,
-      totalAmount: order.totalAmount,
+      orderId: fullOrder.id,
+      totalAmount: fullOrder.totalAmount,
       message: 'New order received!',
     });
-    io.to(`order:${order.id}`).emit('order:status_updated', {
-      orderId: order.id,
+    io.to(`order:${fullOrder.id}`).emit('order:status_updated', {
+      orderId: fullOrder.id,
       status: 'PLACED',
     });
   } catch (socketErr) {
@@ -144,21 +144,19 @@ async function handlePaymentSucceeded(paymentIntent) {
     console.warn('[Webhook] Email failed:', emailErr.message);
   }
 
-  console.log('[Webhook] Payment succeeded processed for order:', order.id);
+  console.log('[Webhook] Razorpay payment succeeded processed for order:', fullOrder.id);
 }
 
-async function handlePaymentFailed(paymentIntent) {
-  const { id: stripePaymentIntentId } = paymentIntent;
-
+async function handlePaymentFailed(gatewayOrderId, payment) {
   const tx = await prisma.transaction.findUnique({
-    where: { stripePaymentIntentId },
+    where: { gatewayOrderId },
     include: { order: { include: { buyer: true } } },
   });
 
   if (!tx) return;
 
   await prisma.transaction.update({
-    where: { stripePaymentIntentId },
+    where: { gatewayOrderId },
     data: { status: 'FAILED' },
   });
 
@@ -177,7 +175,7 @@ async function handlePaymentFailed(paymentIntent) {
     console.warn('[Webhook] Failure email error:', emailErr.message);
   }
 
-  console.log('[Webhook] Payment failed handled for PI:', stripePaymentIntentId);
+  console.log('[Webhook] Razorpay payment failed handled for order:', tx.orderId);
 }
 
-module.exports = { handleStripeWebhook };
+module.exports = { handleRazorpayWebhook };

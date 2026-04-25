@@ -1,26 +1,26 @@
 const express = require('express');
 const router = express.Router();
-const { handleStripeWebhook } = require('../controllers/webhooksController');
+const { handleRazorpayWebhook } = require('../controllers/webhooksController');
 
 /**
  * @swagger
- * /api/webhooks/stripe:
+ * /api/webhooks/razorpay:
  *   post:
- *     summary: Stripe webhook endpoint (raw body required)
+ *     summary: Razorpay webhook endpoint
  *     tags: [Webhooks]
  *     description: |
- *       Handles Stripe webhook events. Must use raw body parser.
- *       Expects Stripe-Signature header.
+ *       Handles Razorpay webhook events. 
+ *       Expects X-Razorpay-Signature header.
  *
  *       Handled events:
- *       - payment_intent.succeeded → creates Order + OrderItems, updates Transaction to COMPLETED
- *       - payment_intent.payment_failed → updates Transaction to FAILED
+ *       - order.paid → creates Order + OrderItems, updates Transaction to COMPLETED
+ *       - payment.failed → updates Transaction to FAILED
  *     responses:
  *       200:
  *         description: Event received and processed
  *       400:
  *         description: Invalid signature
  */
-router.post('/stripe', express.raw({ type: 'application/json' }), handleStripeWebhook);
+router.post('/razorpay', express.json(), handleRazorpayWebhook);
 
 module.exports = router;

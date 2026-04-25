@@ -2,7 +2,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { z } = require('zod');
 const prisma = require('../config/db');
-const stripe = require('../services/stripe');
+// Stripe removed, using Razorpay via Gateway-agnostic logic
 const { JWT_SECRET, JWT_EXPIRES_IN, CLIENT_URL } = require('../config/env');
 const validate = require('../middleware/validate');
 
@@ -40,19 +40,9 @@ const register = [
 
       const hashedPassword = await bcrypt.hash(password, 12);
 
-      let stripeAccountId = null;
-      if (role === 'SELLER') {
-        const account = await stripe.accounts.create({
-          type: 'express',
-          email,
-          capabilities: {
-            transfers: { requested: true },
-          },
-          business_type: 'individual',
-          metadata: { platform: 'antigravity' },
-        });
-        stripeAccountId = account.id;
-      }
+      // Razorpay Seller onboarding usually happens via the dashboard or Route.
+      // We'll leave gatewayAccountId as null for now for the simple MVP.
+      let gatewayAccountId = null;
 
       const user = await prisma.user.create({
         data: {
@@ -60,15 +50,15 @@ const register = [
           email,
           password: hashedPassword,
           role,
-          stripeAccountId,
+          gatewayAccountId,
         },
         select: {
           id: true,
           name: true,
           email: true,
           role: true,
-          stripeAccountId: true,
-          stripeOnboarded: true,
+          gatewayAccountId: true,
+          onboarded: true,
           createdAt: true,
         },
       });
