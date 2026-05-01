@@ -32,7 +32,22 @@ initSocket(httpServer);
 
 // Security
 app.use(helmet());
-app.use(cors({ origin: CLIENT_URL, credentials: true }));
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow requests with no origin (like mobile apps or curl)
+    if (!origin) return callback(null, true);
+    
+    // Allow any localhost port in development
+    if (NODE_ENV === 'development' && origin.match(/^http:\/\/localhost(:\d+)?$/)) {
+      return callback(null, true);
+    }
+    
+    if (origin === CLIENT_URL) return callback(null, true);
+    
+    callback(new Error('Not allowed by CORS'));
+  },
+  credentials: true
+}));
 
 // IMPORTANT: Webhook route must use raw body BEFORE express.json
 app.use('/api/webhooks', webhookRoutes);
@@ -86,7 +101,7 @@ app.get('/api/docs.json', (req, res) => res.json(swaggerSpec));
 app.use('/api/auth', authRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
-app.use('/api', paymentRoutes);
+app.use('/api/payments', paymentRoutes);
 app.use('/api/admin', verifyToken, requireRole('ADMIN'), adminRoutes);
 
 // Health check

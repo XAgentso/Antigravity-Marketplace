@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { format } from 'date-fns';
-import { ArrowRightIcon, PackageIcon } from '@heroicons/react/24/outline';
+import { ArrowRightIcon, CubeIcon } from '@heroicons/react/24/outline';
 import api from '../../lib/axios';
 import StatusBadge from '../../components/tracking/StatusBadge';
 import Loader from '../../components/ui/Loader';
